@@ -305,36 +305,39 @@ elif page == "Rankings_UNUSED":
 elif page == "Local Authority Explorer":
     st.title("Local Authority Explorer")
 
-    from data_merge import _parse_dataset
-    from data_fetch import fetch_ons_dataset, AREAS
+    from data_fetch import AREAS
 
     tab_la, tab_msoa = st.tabs(["Local Authority", "MSOA / Neighbourhood"])
 
-    # ── shared cached fetchers ────────────────────────────────────────────────
+    # ── local data loaders (no API calls) ────────────────────────────────────
     @st.cache_data(show_spinner=False)
-    def _live_religion(area_type, code):
-        raw = fetch_ons_dataset("TS030", area_type, code)
-        if not raw or "observations" not in raw:
-            return pd.DataFrame()
-        df_ = _parse_dataset(raw)
-        col = [c for c in df_.columns if "religion" in c.lower()]
-        if col:
-            df_.rename(columns={col[0]: "religion"}, inplace=True)
-        return df_
+    def _local_religion_la():
+        p = DATA_DIR / "ts030_religion_long_la.csv"
+        return pd.read_csv(p) if p.exists() else pd.DataFrame()
 
     @st.cache_data(show_spinner=False)
-    def _live_age(area_type, code):
-        raw = fetch_ons_dataset("TS009", area_type, code)
-        if not raw or "observations" not in raw:
+    def _local_religion_msoa():
+        p = DATA_DIR / "ts030_religion_long_msoa.csv"
+        return pd.read_csv(p) if p.exists() else pd.DataFrame()
+
+    @st.cache_data(show_spinner=False)
+    def _local_age_la():
+        p = DATA_DIR / "ts009_age_sex_la.csv"
+        return pd.read_csv(p) if p.exists() else pd.DataFrame()
+
+    def _get_religion(area_type, code):
+        base = _local_religion_la() if area_type == "ltla" else _local_religion_msoa()
+        if base.empty:
             return pd.DataFrame()
-        df_ = _parse_dataset(raw)
-        sex_col = [c for c in df_.columns if "sex" in c.lower()]
-        age_col = [c for c in df_.columns if "age" in c.lower()]
-        if sex_col:
-            df_.rename(columns={sex_col[0]: "sex"}, inplace=True)
-        if age_col:
-            df_.rename(columns={age_col[0]: "age_band"}, inplace=True)
-        return df_
+        return base[base["geography_code"] == code][["religion", "value"]].copy()
+
+    def _get_age(area_type, code):
+        if area_type != "ltla":
+            return pd.DataFrame()
+        base = _local_age_la()
+        if base.empty:
+            return pd.DataFrame()
+        return base[base["geography_code"] == code][["sex", "age_band", "value"]].copy()
 
     def _show_charts(area_type, code, kpi_row=None):
         if kpi_row is not None:
@@ -351,9 +354,8 @@ elif page == "Local Authority Explorer":
 
         col_a, col_b = st.columns(2)
         with col_a:
-            with st.spinner("Loading religion data…"):
-                rel_df = _live_religion(area_type, code)
-            if not rel_df.empty and "religion" in rel_df.columns:
+            rel_df = _get_religion(area_type, code)
+            if not rel_df.empty:
                 st.subheader("Religion Breakdown")
                 plot = rel_df[rel_df["value"] > 0].sort_values("value")
                 fig = px.bar(
@@ -368,9 +370,8 @@ elif page == "Local Authority Explorer":
                 st.warning("Religion data unavailable for this area.")
 
         with col_b:
-            with st.spinner("Loading age data…"):
-                age_df = _live_age(area_type, code)
-            if not age_df.empty and "sex" in age_df.columns and "age_band" in age_df.columns:
+            age_df = _get_age(area_type, code)
+            if not age_df.empty:
                 st.subheader("Age/Sex Pyramid")
                 male = age_df[age_df["sex"] == "Male"][["age_band", "value"]].rename(columns={"value": "male"})
                 female = age_df[age_df["sex"] == "Female"][["age_band", "value"]].rename(columns={"value": "female"})
@@ -381,12 +382,14 @@ elif page == "Local Authority Explorer":
                 fig2.add_trace(go.Bar(y=pyramid["age_band"], x=pyramid["female"], orientation="h", name="Female", marker_color="#EF553B"))
                 fig2.update_layout(barmode="relative", xaxis_title="Male ← → Female", height=380)
                 st.plotly_chart(fig2, use_container_width=True)
+            elif area_type == "msoa":
+                st.info("Age pyramid available at Local Authority level only.")
             else:
-                st.warning("Age data unavailable.")
+                st.warning("Age data unavailable for this area.")
 
     # ── LA tab ────────────────────────────────────────────────────────────────
     with tab_la:
-        st.caption("Local Authority level — data from master CSV + ONS Beta API")
+        st.caption("Local Authority level — Census 2021 data, all served locally")
         la_name = st.selectbox("Local Authority", sorted(df["geography_name"].tolist()), key="la_select")
         row = df[df["geography_name"] == la_name].iloc[0]
         la_code = row["geography_code"]
